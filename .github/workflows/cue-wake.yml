@@ -1,0 +1,45 @@
+name: cue-wake
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+permissions:
+  issues: write
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Read 큐 count and open issue if needed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -u
+          now=$(TZ=Asia/Seoul date '+%Y-%m-%d %H:%M:%S KST')
+          err=""; n=""
+          body='{"pageId":"4361902f-2711-813b-875c-c93a3731ea8c","limit":50,"cursor":{"stack":[]},"chunkNumber":0,"verticalColumns":false}'
+          if curl -sS --max-time 20 -X POST https://www.notion.so/api/v3/loadPageChunk \
+               -H 'content-type: application/json' --data "$body" -o chunk.json; then
+            n=$(jq -r '.recordMap.block[]?.value | (.value // .) | .properties.title? // empty | map(.[0]) | join("")' chunk.json \
+                | sed -n 's/^큐:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)
+            [ -z "$n" ] && err="no '큐: N' line in page"
+          else
+            err="notion request failed"
+          fi
+          open=$(gh api "repos/$REPO/issues?state=open&labels=cue-wake&per_page=1" --jq 'length' 2>/dev/null || echo "?")
+          action="none"
+          if { [ -n "$err" ] || [ "${n:-0}" -gt 0 ]; } && [ "$open" = "0" ]; then
+            gh label create cue-wake --repo "$REPO" --color e8912d --force >/dev/null 2>&1 || true
+            if gh issue create --repo "$REPO" --title "큐 업무함 확인" --label cue-wake \
+                 --body "대기 신호 큐: ${n:-?} (${now})${err:+, 읽기 오류: $err}" >/dev/null; then
+              action="issue opened"
+            else
+              action="issue create failed"; err="${err:+$err; }issue create failed"
+            fi
+          elif [ "$open" != "0" ] && [ "$open" != "?" ]; then
+            action="issue already open"
+          fi
+          echo "LOG time=${now} n=${n:-?} open=${open} action=${action} error=${err:-none}"
+          [ -z "$err" ]
