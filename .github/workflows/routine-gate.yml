@@ -1,0 +1,163 @@
+name: routine-gate
+# '현황판 숫자 맞추기' 예약 작업의 무료 문지기.
+# 매시 :07(한국 시간 06~23시, 0시, 22시 제외)에 노션 공식 API로 팀장 상태 기준 시각과
+# 네 업무함, 응모 기록의 마지막 수정을 읽어서, 바뀐 게 있거나 10:07/13:07이거나 읽기 오류면
+# 공식 API로 예약 작업을 깨운다. 22:07은 예약 작업이 스스로 돈다.
+# 시크릿: ROUTINE_TOKEN(예약 작업 API 토큰), NOTION_TOKEN(노션 내부 통합 시크릿).
+# 둘 다 없으면 'token 없음'만 남기고 끝낸다. 실행마다 gate-log/YYYY-MM.txt에 한 줄을 남긴다.
+on:
+  schedule:
+    - cron: "7 1,4 * * *"                          # 한국 10:07, 13:07: 항상 깨움
+    - cron: "7 0,2,3,5-12,14,15,21-23 * * *"       # 나머지 시각: 바뀌었을 때만 깨움
+permissions:
+  contents: write
+concurrency:
+  group: routine-gate
+  cancel-in-progress: false
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read Notion and fire routine if needed
+        id: gate
+        env:
+          ROUTINE_TOKEN: ${{ secrets.ROUTINE_TOKEN }}
+          NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+          EVENT_SCHEDULE: ${{ github.event.schedule }}
+        run: |
+          python3 -I - <<'PY'
+          import os, json, urllib.request, urllib.error, datetime as dt
+          KST = dt.timezone(dt.timedelta(hours=9))
+          now = dt.datetime.now(KST)
+          ROUTINE = "trig_01XjNKbMjxNVPJDYHzqsQyPY"
+          STATE_PAGE = "4331902f271181dba0bad02abee27500"
+          LOG_DS = "4361902f-2711-8116-8a4d-000bdeb20fe2"
+          SOURCES = {
+              "피클": "4331902f-2711-8190-b3a9-000b13458cec",
+              "뮤즈": "4331902f-2711-817d-9d54-000b5e4e8881",
+              "키링": "4331902f-2711-81e1-b429-000b49732eeb",
+              "큐": "4331902f-2711-81e5-bdae-000bc619a5a3",
+              "응모기록": "4351902f-2711-81f0-92cc-000bf7077061",
+          }
+          nt = os.environ.get("NOTION_TOKEN", "").strip()
+          rt = os.environ.get("ROUTINE_TOKEN", "").strip()
+          forced = os.environ.get("EVENT_SCHEDULE", "") == "7 1,4 * * *"
+
+          def call(url, token, method="GET", body=None, extra=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(url, data=data, method=method)
+              req.add_header("Authorization", "Bearer " + token)
+              req.add_header("Content-Type", "application/json")
+              for k, v in (extra or {}).items():
+                  req.add_header(k, v)
+              try:
+                  with urllib.request.urlopen(req, timeout=20) as r:
+                      return r.status, json.loads(r.read() or b"{}")
+              except urllib.error.HTTPError as e:
+                  return e.code, {"error": e.read()[:300].decode("utf-8", "replace")}
+
+          def notion(path, method="GET", body=None):
+              s, j = call("https://api.notion.com" + path, nt, method, body, {"Notion-Version": "2025-09-03"})
+              if s != 200:
+                  raise RuntimeError(f"{path} HTTP {s} {j.get('error', '')[:120]}")
+              return j
+
+          def ts(s):
+              t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+              return (t if t.tzinfo else t.replace(tzinfo=KST)).astimezone(KST)
+
+          def hm(t):
+              return t.strftime("%m/%d %H:%M") if t else "-"
+
+          errs, read, base = [], {}, None
+          if not nt:
+              errs.append("노션 토큰 없음")
+          else:
+              try:
+                  p = notion(f"/v1/pages/{STATE_PAGE}")
+                  base = ts(p["properties"]["기준 시각"]["date"]["start"])
+              except Exception as e:
+                  errs.append(f"기준 시각 읽기 실패: {e}")
+              for name, ds in SOURCES.items():
+                  try:
+                      r = notion(f"/v1/data_sources/{ds}/query", "POST", {
+                          "sorts": [{"timestamp": "last_edited_time", "direction": "descending"}],
+                          "page_size": 1})
+                      res = r.get("results", [])
+                      read[name] = ts(res[0]["last_edited_time"]) if res else None
+                  except Exception as e:
+                      errs.append(f"{name} 읽기 실패: {e}")
+
+          changed = [n for n, t in read.items() if t and base and t > base]
+          reasons = []
+          if forced:
+              reasons.append("정해진 시각(10:07/13:07)")
+          if changed:
+              reasons.append("바뀜: " + ", ".join(f"{n} {hm(read[n])}" for n in changed))
+          if errs:
+              reasons.append("읽기 오류라 안전하게 깨움")
+          fire = bool(reasons)
+          readtxt = f"기준={hm(base)} " + " ".join(f"{n}={hm(t)}" for n, t in read.items())
+
+          fired, ferr = "아니오", ""
+          if fire and not rt:
+              fired = "아니오(token 없음)"
+          elif fire:
+              text = (f"문지기: {'; '.join(reasons)}. 읽은 값 {readtxt}. "
+                      f"오류 {', '.join(errs) or '없음'}. 시각 {now:%Y-%m-%d %H:%M} KST")
+              s, j = call(f"https://api.anthropic.com/v1/claude_code/routines/{ROUTINE}/fire",
+                          rt, "POST", {"text": text}, {"anthropic-version": "2026-10-21"})
+              if s == 200:
+                  fired = "예 " + j.get("claude_code_session_id", "")
+              else:
+                  fired = "실패"
+                  ferr = f"깨우기 HTTP {s} {str(j.get('error', ''))[:150]}"
+                  errs.append(ferr)
+
+          # 오류 플래그: 열린 문지기 오류 줄이 없으면 코드 실행 로그에 한 줄
+          real_errs = [e for e in errs if e != "노션 토큰 없음"] if not rt else errs
+          if real_errs and nt:
+              try:
+                  q = notion(f"/v1/data_sources/{LOG_DS}/query", "POST", {"page_size": 1, "filter": {"and": [
+                      {"property": "해결", "checkbox": {"equals": False}},
+                      {"property": "오류", "checkbox": {"equals": True}},
+                      {"property": "무엇", "title": {"starts_with": "문지기 오류"}}]}})
+                  if not q.get("results"):
+                      notion("/v1/pages", "POST", {
+                          "parent": {"type": "data_source_id", "data_source_id": LOG_DS},
+                          "properties": {
+                              "무엇": {"title": [{"text": {"content": f"문지기 오류 {now:%m/%d %H:%M}"}}]},
+                              "누가": {"select": {"name": "팀장"}},
+                              "코드": {"select": {"name": "문지기"}},
+                              "시각": {"date": {"start": now.isoformat(timespec="seconds")}},
+                              "오류": {"checkbox": True},
+                              "오류 내용": {"rich_text": [{"text": {"content": "; ".join(real_errs)[:1900]}}]},
+                              "읽은 값": {"rich_text": [{"text": {"content": readtxt[:1900]}}]},
+                          }})
+              except Exception as e:
+                  errs.append(f"오류 줄 쓰기 실패: {e}")
+
+          line = (f"{now:%Y-%m-%d %H:%M} KST | {readtxt} | 깨움={fired}"
+                  f" | 이유={'; '.join(reasons) or '바뀜 없음'} | 오류={'; '.join(errs) or '없음'}")
+          print("LOG " + line)
+          os.makedirs("gate-log", exist_ok=True)
+          with open(f"gate-log/{now:%Y-%m}.txt", "a", encoding="utf-8") as f:
+              f.write(line + "\n")
+          bad = bool(real_errs) or fired == "실패"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"bad={'1' if bad else '0'}\n")
+          PY
+      - name: Save log line
+        if: always()
+        run: |
+          git config user.name "routine-gate"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add gate-log
+          git commit -q -m "gate log $(TZ=Asia/Seoul date '+%m/%d %H:%M')" || exit 0
+          for i in 1 2 3; do git pull -q --rebase && git push -q && exit 0; sleep 5; done
+          echo "log push failed"; exit 1
+      - name: Fail run on error
+        if: steps.gate.outputs.bad == '1'
+        run: echo "문지기 오류, 위 LOG 줄 참고"; exit 1
