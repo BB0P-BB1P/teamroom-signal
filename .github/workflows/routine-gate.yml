@@ -5,10 +5,10 @@ name: routine-gate
 # 공식 API로 예약 작업을 깨운다. 22:07은 예약 작업이 스스로 돈다.
 # 시크릿: ROUTINE_TOKEN(예약 작업 API 토큰), NOTION_TOKEN(노션 내부 통합 시크릿).
 # 둘 다 없으면 'token 없음'만 남기고 끝낸다. 실행마다 gate-log/YYYY-MM.txt에 한 줄을 남긴다.
+# 2026-12-24부터 자동 실행을 끔. 예약 작업이 10:07/13:07/22:07에 스스로 돌아서 겹치기 때문.
+# 다시 켜려면 예약 작업의 시각과 겹치지 않게 맞춘 뒤 schedule을 넣고 시크릿 두 개를 설정한다.
 on:
-  schedule:
-    - cron: "7 1,4 * * *"                          # 한국 10:07, 13:07: 항상 깨움
-    - cron: "7 0,2,3,5-12,14,15,21-23 * * *"       # 나머지 시각: 바뀌었을 때만 깨움
+  workflow_dispatch:
 permissions:
   contents: write
 concurrency:

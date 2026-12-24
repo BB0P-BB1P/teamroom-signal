@@ -28,7 +28,11 @@ for f in sorted((ROOT / ".github/workflows").glob("*.yml")):
 
 logs = sorted((ROOT / "gate-log").glob("*.txt"))
 lines = [l for f in logs for l in f.read_text(encoding="utf-8").splitlines() if l.strip()]
-if lines:
+gate = yaml.safe_load((ROOT / ".github/workflows/routine-gate.yml").read_text(encoding="utf-8"))
+gate_on = "schedule" in (gate.get("on") or gate.get(True) or {})  # YAML은 on을 True로 읽는다
+if not gate_on:
+    print("SKIP 문지기 기록·토큰: 자동 실행이 꺼져 있음")
+elif lines:
     last = lines[-1]
     at = dt.datetime.strptime(last[:16], "%Y-%m-%d %H:%M").replace(tzinfo=KST)
     age = (dt.datetime.now(KST) - at).total_seconds() / 3600

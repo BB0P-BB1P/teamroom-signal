@@ -3,7 +3,7 @@
 AI 팀방의 신호와 문지기 코드. GitHub Actions에서 모델 토큰 없이 돈다.
 
 - `.github/workflows/cue-wake.yml`: 노션 대기 신호를 읽고 할 일이 있으면 이슈를 연다.
-- `.github/workflows/routine-gate.yml`: 바뀐 게 있을 때만 예약 작업을 깨운다. 실행마다 `gate-log/YYYY-MM.txt`에 한 줄을 남긴다.
+- `.github/workflows/routine-gate.yml`: 바뀐 게 있을 때만 예약 작업을 깨우는 문지기. 2026-12-24부터 자동 실행을 껐다(예약과 겹침). 돌 때마다 `gate-log/YYYY-MM.txt`에 한 줄을 남긴다.
 
 ## 일하는 방식
 - 바꾸기 전에 `docs/PRODUCT.md`, `docs/DESIGN.md`, `docs/SECURITY.md`를 읽는다.
